@@ -7,6 +7,7 @@ Render: Start Command  python atms_booking_server.py   (Render supplies the PORT
 Storage: MongoDB Atlas when MONGODB_URI is set, otherwise bookings.json (see booking_store.py).
 Optional site password: set ACCESS_PASSWORD (and optionally ACCESS_USER, default "atms") and the browser
 asks for it once. Strongly recommended on a public Render address.
+Mobile app (PWA): the files in the static/ folder next to this script make the site installable on phones.
 """
 import base64
 import hmac
@@ -25,6 +26,32 @@ import booking_store as store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HTML_FILE = os.path.join(HERE, "atms_conference_booking.html")
+
+# Mobile app (PWA) files. They hold no booking data, so they are served without the site password.
+STATIC_DIR = os.path.join(HERE, "static")
+STATIC = {
+    "/sw.js": "text/javascript; charset=utf-8",
+    "/manifest.webmanifest": "application/manifest+json",
+    "/offline.html": "text/html; charset=utf-8",
+    "/icon-192.png": "image/png",
+    "/icon-512.png": "image/png",
+    "/icon-maskable.png": "image/png",
+    "/apple-touch-icon.png": "image/png",
+}
+PWA_HEAD = b"""<link rel="manifest" href="/manifest.webmanifest">
+<meta name="theme-color" content="#17427a">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<script>if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");</script>
+"""
+
+
+def add_pwa(html):
+    """Insert the mobile app tags into the page, so the HTML file needs no editing."""
+    head = PWA_HEAD
+    if not re.search(rb"""name=["']?viewport""", html, re.I):
+        head = b'<meta name="viewport" content="width=device-width, initial-scale=1">\n' + head
+    return re.sub(rb"</head>", lambda m: head + m.group(0), html, count=1, flags=re.I)
+
 
 OPEN_MIN, CLOSE_MIN, STEP = 9 * 60, 19 * 60, 30     # 9:00 AM - 7:00 PM, 30-min grid
 AHEAD_DAYS = 31
@@ -145,12 +172,18 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         if path == "/healthz":                                  # for Render's health check; no data, no password
             return self._send(200, b"ok", "text/plain")
+        if path in STATIC:                                      # mobile app files
+            try:
+                with open(os.path.join(STATIC_DIR, path[1:]), "rb") as f:
+                    return self._send(200, f.read(), STATIC[path])
+            except FileNotFoundError:
+                return self._send(404, {"error": {"code": "notfound"}})
         if not self._authorized():
             return
         if path in ("/", "/index.html"):
             try:
                 with open(HTML_FILE, "rb") as f:
-                    self._send(200, f.read(), "text/html; charset=utf-8")
+                    self._send(200, add_pwa(f.read()), "text/html; charset=utf-8")
             except FileNotFoundError:
                 self._send(500, b"atms_conference_booking.html not found next to the server script.", "text/plain")
         elif path == "/api/state":
